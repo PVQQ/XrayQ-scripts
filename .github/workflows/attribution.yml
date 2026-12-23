@@ -1,8 +1,13 @@
 name: PR attribution
 on:
-  pull_request_target:
+  # Same-repository PRs can report their own status. For forks use only
+  # trusted default-branch code after the read-only installer checks.
+  pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, edited, ready_for_review]
+  workflow_run:
+    workflows: ["Linux installer tests"]
+    types: [completed]
   push:
     branches: [main]
     paths: [.github/workflows/attribution.yml]
@@ -13,11 +18,16 @@ permissions:
   statuses: write
 
 concurrency:
-  group: attribution-${{ github.event.pull_request.number || github.sha }}
+  group: attribution-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 
 jobs:
   inspect:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name != github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -57,6 +67,19 @@ jobs:
           root = 'repos/' + os.environ['GITHUB_REPOSITORY']
           event = json.load(open(os.environ['GITHUB_EVENT_PATH']))
           pr = event.get('pull_request')
+          if 'workflow_run' in event:
+              run = event['workflow_run']
+              head = run['head_sha']
+              assert re.fullmatch('[0-9a-f]{40}', head)
+              matches = [p for p in api(root + '/commits/' + head + '/pulls')
+                         if p['state'] == 'open' and p['head']['sha'] == head
+                         and p['base']['ref'] == 'main'
+                         and p['base']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY']]
+              if not matches:
+                  raise SystemExit('No current fork PR for this run')
+              if len(matches) != 1:
+                  raise RuntimeError('Ambiguous fork PR')
+              pr = matches[0]
           sha = pr['head']['sha'] if pr else os.environ['GITHUB_SHA']
 
           def status(state, description):

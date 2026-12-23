@@ -101,7 +101,7 @@ sudo systemctl disable --now xrayq && sudo systemctl enable --now XrayR
 
 ## 更新 XrayQ
 
-先备份程序和配置。默认下载最新正式版，校验 SHA-256 后安装。服务正在运行时，脚本先用下载的程序检查本机配置，再替换并重启。现有连接会断开。启动检查失败会恢复原文件并尝试重启原程序。停止的服务保持停止。
+先备份程序和配置。默认下载已安装通道的最新版本，校验 SHA-256 后安装。服务正在运行时，脚本先用下载的程序检查本机配置，再替换并重启。现有连接会断开。启动检查失败会恢复原文件并尝试重启原程序。停止的服务保持停止。
 
 脚本默认等待 90 秒，用本机控制接口确认同一个进程已完成节点初始化。进程退出、换了 PID 或超时都会触发升级回退。面板响应慢时可以运行 `sudo XRAYQ_READY_TIMEOUT=180 xrayq update` 延长等待时间。也可以单独运行 `sudo xrayq wait_ready`，只检查当前进程，不重启服务。
 
@@ -116,6 +116,31 @@ Linux 上的 Xboard V2 节点默认启用 Vision 离线授权和流量持久化�
 
 保留节点地址、端口、密钥、Short ID 和 flow 时，原订阅通常可以继续用。不同客户端能否协商混合密钥交换，请看主仓库 `integrations/xboard/vision/README.md` 中的握手对照。
 
+### 切换 main 和 multi
+
+新安装默认选择 main。已有 VPS 先更新管理脚本，再用菜单 26 或命令切换。命令行切换直接执行，运行中的服务会重启，当前连接会中断。建议先在一台测试机验证。
+
+```bash
+sudo xrayq update_shell
+sudo xrayq switch multi
+sudo xrayq version
+```
+
+multi 是独立的 Multi-SNI 预发布通道。首次切换会创建带注释的 /etc/XrayQ/multi-sni.yml，不覆盖已有文件。config.yml 只配置 Xboard 父节点。假设父节点 113 已配置 api.push.apple.com，使用 VLESS + TCP Vision + REALITY，额外域名可以这样写。
+
+```yaml
+113:
+  - www.royalcaribbean.com
+  - www.paypal.com
+  - gw.api.princess.com
+```
+
+文件与主配置放在同一目录，保存会触发重载。每个域名使用自身的 443 端口，域名共用父节点授权和统计。不要填写子节点 ID 或重复父节点域名。先从旧测试配置移除 AdditionalRealityTargets。运行 `sudo xrayq check` 并查看日志。
+
+`sudo xrayq update` 保持当前通道。multi 需要 jq 或 python3，按版本号选择 GitHub 最近 100 条发布中的 Multi-SNI 预发布版。查询失败会中止。也可以指定完整版本，如 `sudo xrayq update v1.1.0-multi.1`。切换前请确认服务使用标准安装路径。
+
+`sudo xrayq switch main` 切回最新正式版。独立文件保留，main 不加载它。切回前请同步调整子节点订阅，避免用户继续使用额外域名。所有共用进程的节点都会重启。
+
 ## 日常管理
 
 直接运行 `sudo xrayq` 打开交互菜单。操作结束后按回车返回，输入 `q` 退出。若仍看到旧菜单，先执行 `sudo xrayq update_shell`，再重新打开。更新脚本不会升级主程序。
@@ -126,7 +151,7 @@ Linux 上的 Xboard V2 节点默认启用 Vision 离线授权和流量持久化�
 | --- | --- | --- | --- |
 | 0 | 编辑配置 | 13 | 更新管理脚本 |
 | 1 | 全新安装 | 14 | 预检配置 |
-| 2 | 更新到最新正式版 | 15 | 更新 GeoIP 和 GeoSite |
+| 2 | 更新当前通道 | 15 | 更新 GeoIP 和 GeoSite |
 | 3 | 卸载 | 16 | 回滚规则库 |
 | 4 | 启动 | 17 | 管理 WARP 本机代理 |
 | 5 | 停止 | 18 | 补齐配置、选择嗅探方式 |
@@ -137,6 +162,7 @@ Linux 上的 Xboard V2 节点默认启用 Vision 离线授权和流量持久化�
 | 10 | 关闭开机自启 | 23 | 检查 14 天内到期的证书 |
 | 11 | 查看下载来源 | 24 | 安装指定版本 |
 | 12 | 查看版本 | 25 | 查看命令行帮助 |
+| 26 | 切换 main / multi 通道 | | |
 
 **已有节点调整嗅探**　选 18，在对应节点组选择以下操作。回车默认选 4。旧版主程序（含 v1.0.4）仍显示旧菜单，请按选项文字操作。
 

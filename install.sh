@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Use the latest stable release unless an administrator explicitly requests a tag.
+# New hosts default to main. Installed binaries carry their own update channel.
 set -euo pipefail
 umask 022
 
@@ -92,23 +92,13 @@ if [[ ${1:-} == --import-config || ${1:-} == --import-only ]]; then
         fi
     fi
 fi
-[[ $# -le 1 ]] || die "用法 bash install.sh [--owner OWNER] [--import-config /etc/XrayR | --import-only /etc/XrayR] [latest|vX.Y.Z]"
+[[ $# -le 1 ]] || die "用法 bash install.sh [--owner OWNER] [--import-config /etc/XrayR | --import-only /etc/XrayR] [main|multi|latest|vX.Y.Z[-multi.N]]"
 case $(uname -m) in
     x86_64|amd64) arch=64 ;;
     arm64|aarch64) arch=arm64-v8a ;;
     s390x) arch=s390x ;;
     *) die "暂不支持该 CPU 架构 $(uname -m)" ;;
 esac
-
-tag=${1:-latest}
-if [[ $tag == latest || $tag == -latest || $tag == --latest ]]; then
-    tag=latest
-    url=$releases/latest/download
-else
-    tag=v${tag#v}
-    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "请指定 latest 或 vX.Y.Z 格式的版本号"
-    url=$releases/download/$tag
-fi
 
 if ! command -v curl >/dev/null || ! command -v unzip >/dev/null; then
     if command -v apt-get >/dev/null; then
@@ -187,11 +177,29 @@ replace_file() {
 
 archive="XrayQ-linux-$arch.zip"
 before=''
-if [[ -x $app/xrayq ]] && before=$("$app/xrayq" version 2>/dev/null) && [[ $before =~ ^XrayQ\ ([0-9]+\.[0-9]+\.[0-9]+)\  ]]; then
+if [[ -x $app/xrayq ]] && before=$("$app/xrayq" version 2>/dev/null) && [[ $before =~ ^XrayQ\ ([0-9]+\.[0-9]+\.[0-9]+(-multi\.[0-9]+)?)\  ]]; then
     before=v${BASH_REMATCH[1]}
 else
     before=''
 fi
+tag=${1:-latest}
+if [[ $tag == latest || $tag == -latest || $tag == --latest ]]; then
+    if [[ $before == *-multi.* ]]; then tag=multi; else tag=main; fi
+fi
+case $tag in
+    main) tag=latest; url=$releases/latest/download ;;
+    multi)
+        fetch "$scripts/xrayq.sh" "$tmp/manager"
+        bash -n "$tmp/manager"
+        grep -q '^latest_multi()' "$tmp/manager" || die '管理脚本尚未支持 multi'
+        tag=$(bash "$tmp/manager" resolve_multi "$owner") || die '无法获取 Multi-SNI 版本，保留原通道'
+        [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-multi\.[0-9]+$ ]] || die '无效的 Multi-SNI 版本'
+        url=$releases/download/$tag ;;
+    *)
+        tag=v${tag#v}
+        [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-multi\.[0-9]+)?$ ]] || die "请指定 main、multi 或有效版本号"
+        url=$releases/download/$tag ;;
+esac
 label=$tag
 if [[ $tag == latest ]]; then
     # For display only. The release page redirects to the newest tag.
@@ -216,13 +224,13 @@ for item in xrayq "${assets[@]}"; do
 done
 chmod 755 "$tmp/unpacked/xrayq"
 version=$("$tmp/unpacked/xrayq" version)
-[[ $version =~ ^XrayQ\ ([0-9]+\.[0-9]+\.[0-9]+)\ Xray-core\ [^[:space:]]+$ ]] ||
+[[ $version =~ ^XrayQ\ ([0-9]+\.[0-9]+\.[0-9]+(-multi\.[0-9]+)?)\ Xray-core\ [^[:space:]]+$ ]] ||
     die "无法确认 XrayQ 程序和内核版本"
 after=v${BASH_REMATCH[1]}
-[[ $tag == latest || $after == "$tag" ]] || die "程序版本与指定版本不一致"
+[[ ( $tag == latest && $after != *-multi.* ) || $after == "$tag" ]] || die "程序版本与指定版本不一致"
 change=''
 if [[ -n $before && $before != "$after" ]]; then change="（$before → $after）"; elif [[ -n $before ]]; then change='（版本没有变化）'; fi
-fetch "$scripts/xrayq.sh" "$tmp/manager"
+[[ -s $tmp/manager ]] || fetch "$scripts/xrayq.sh" "$tmp/manager"
 bash -n "$tmp/manager"
 grep -q '^wait_ready() {' "$tmp/manager" && grep -q '^migrate() (' "$tmp/manager" || die '管理脚本还未更新，请稍后再试'
 if [[ ! -e $unit ]]; then
@@ -242,7 +250,11 @@ esac
 
 # An ordinary update never rewrites an existing configuration. Always run
 # the candidate's checks before replacing a live service, regardless of core version.
-if (( active )); then
+switching=0
+if [[ -n $before && ( ( $before == *-multi.* && $after != *-multi.* ) || ( $before != *-multi.* && $after == *-multi.* ) ) ]]; then
+    switching=1
+fi
+if (( active )) || { (( switching )) && [[ -z $source_dir ]] && ! unused_config; }; then
     (cd "$app" && "$tmp/unpacked/xrayq" check -c "$conf/config.yml") ||
         die "新版未通过现有配置预检，原文件和服务保持不变"
 fi
@@ -319,6 +331,10 @@ else
             replace_file "$tmp/unpacked/$item" "$conf/$item" 600
         fi
     done
+fi
+if [[ $after == *-multi.* && -z $source_dir && ! -e $conf/multi-sni.yml && ! -L $conf/multi-sni.yml ]]; then
+    printf '%s\n' '# Xboard 父节点 ID 和额外域名，每个目标使用 443 端口。' '# 113:' '#   - www.example.org' > "$tmp/multi-sni.yml"
+    replace_file "$tmp/multi-sni.yml" "$conf/multi-sni.yml" 600
 fi
 replace_file "$tmp/unpacked/xrayq" "$app/xrayq" 755
 printf '%s\n' "$owner" > "$tmp/repository-owner"
