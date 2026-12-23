@@ -27,6 +27,8 @@ if [[ $url == */releases/latest ]]; then
 fi
 echo "$url" >> "$root/urls"
 case "$url" in
+    https://api.github.com/repos/test-org/XrayQ/releases\?per_page=100) cp "$root/releases" "$2"; exit ;;
+    https://github.com/test-org/XrayQ/releases/download/v1.1.0-multi.10/*) cp "$root/multi/${url##*/}" "$2"; exit ;;
     https://raw.githubusercontent.com/test-org/XrayQ-scripts/main/*) ;;
     https://github.com/test-org/XrayQ/releases/latest/download/*|https://github.com/PVQQ/XrayQ/releases/latest/download/*) ;;
     https://github.com/test-org/XrayQ/releases/download/v"$fixture_version"/*) ;;
@@ -330,3 +332,53 @@ grep -Fq 'xrayq wait_ready' "$root/menu-out"
 [[ $(grep -Fc '25. 查看命令行帮助' "$root/menu-out") == 2 ]]
 ! grep -Fq '[1/5]' "$root/menu-out"
 echo 'PASS: install, version selection, downloads, checksums, rollback, update, self-update'
+# A separate package with a fixed version proves that updates follow the
+# installed binary and that a failed restart restores the previous channel.
+if [[ -z ${1:-} ]]; then
+    mkdir "$root/multi"
+    cat > "$root/releases" <<'JSON'
+[{"tag_name":"v9.0.0","draft":false,"prerelease":false},
+ {"tag_name":"v1.1.0-multi.11","draft":true,"prerelease":true},
+ {"tag_name":"v1.1.0-multi.12","draft":false,"prerelease":false},
+ {"tag_name":"v1.1.0-multi.10","draft":false,"prerelease":true},
+ {"tag_name":"v1.1.0-multi.9","draft":false,"prerelease":true}]
+JSON
+    sed -i 's/\$fixture_version/1.1.0-multi.10/g; /case \$1 in/a\  check) test ! -f "$root/reject" ;;' "$root/pkg/xrayq"
+    (cd "$root/pkg" && zip -q "$root/multi/$archive" ./*)
+    (cd "$root/multi" && sha256sum "$archive" > "$archive.sha256")
+    side=${conf%/*}/multi-sni.yml
+    if "$menu" switch other; then exit 1; fi
+    touch "$root/reject"
+    if "$menu" switch multi; then exit 1; fi
+    rm "$root/reject"
+    [[ ! -e $side && -f $root/active ]]
+    touch "$root/fail-once"
+    if "$menu" switch multi; then exit 1; fi
+    [[ ! -e $side && -f $root/active ]]
+    "$bin" version | grep -F "XrayQ $fixture_version "
+    "$menu" switch multi
+    "$menu" version > "$root/show"
+    grep -Fxq '更新通道: multi' "$root/show"
+    [[ $(stat -c %a "$side") == 600 ]]
+    echo '1: [www.example.org]' > "$side"
+    cp "$side" "$root/saved"
+    "$menu" update
+    "$bin" version | grep -F 'XrayQ 1.1.0-multi.10 '
+    echo '[]' > "$root/releases"
+    if "$menu" update; then exit 1; fi
+    "$bin" version | grep -F 'XrayQ 1.1.0-multi.10 '
+    touch "$root/delayed-failure"
+    if "$menu" switch main; then exit 1; fi
+    "$bin" version | grep -F 'XrayQ 1.1.0-multi.10 '
+    [[ -f $root/active ]]
+    "$menu" <<< $'26\n1\ny\n\nq' > "$root/switch"
+    "$bin" version | grep -F "XrayQ $fixture_version "
+    rm "$root/active"
+    "$menu" update v1.1.0-multi.10
+    "$bin" version | grep -F 'XrayQ 1.1.0-multi.10 '
+    "$menu" switch main
+    [[ ! -e $root/active ]]
+    cmp "$side" "$root/saved"
+    cmp "$conf" "$root/keep"
+    echo 'PASS: channel filtering, switch, rollback, preservation and stopped service'
+fi

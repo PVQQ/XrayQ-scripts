@@ -47,11 +47,45 @@ fetch_script() {
 current_version() {
     local text
     text=$(/usr/local/XrayQ/xrayq version 2>/dev/null) || return 0
-    if [[ $text =~ ^XrayQ\ ([0-9]+\.[0-9]+\.[0-9]+)\  ]]; then echo "v${BASH_REMATCH[1]}"; fi
+    if [[ $text =~ ^XrayQ\ ([0-9]+\.[0-9]+\.[0-9]+(-multi\.[0-9]+)?)\  ]]; then echo "v${BASH_REMATCH[1]}"; fi
 }
+channel() {
+    case $1 in
+        *-multi.*) echo multi ;;
+        v*) echo main ;;
+        *) echo unknown ;;
+    esac
+}
+
+# Only published Multi-SNI prereleases qualify. Never use latest as fallback.
+latest_multi() (
+    set -eo pipefail
+    local org=$1 file
+    [[ $org =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$ ]] || exit 2
+    file=$(mktemp)
+    trap 'rm -f -- "$file"' EXIT
+    curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 --retry 2 \
+        -o "$file" "https://api.github.com/repos/$org/XrayQ/releases?per_page=100" || exit 1
+    if command -v jq >/dev/null; then
+        jq -er '.[] | select(.draft == false and .prerelease == true) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+-multi[.][0-9]+$"))' "$file"
+    elif command -v python3 >/dev/null; then
+        python3 -c 'import json,re,sys
+for r in json.load(open(sys.argv[1])):
+    if r.get("draft") is False and r.get("prerelease") is True and re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+-multi[.][0-9]+", r["tag_name"]):
+        print(r["tag_name"])' "$file"
+    else
+        echo '查询 multi 通道需要 jq 或 python3' >&2
+        exit 1
+    fi | LC_ALL=C sort -V | tail -1 | grep -Ex 'v[0-9]+[.][0-9]+[.][0-9]+-multi[.][0-9]+'
+)
+
 latest_version() {
     local url
     source_owner 2>/dev/null || return 0
+    if [[ ${1:-} == multi ]]; then
+        latest_multi "$owner" || return 1
+        return
+    fi
     # The release page redirects to the newest tag.
     url=$(curl --proto '=https' --proto-redir '=https' -fsSLI --max-time 10 -w '%{url_effective}' \
         -o /dev/null "https://github.com/$owner/XrayQ/releases/latest" 2>/dev/null) || return 0
@@ -106,18 +140,41 @@ run_installer() (
 )
 
 install() {
-    run_installer
+    local selection=main
+    if [[ $# == 0 ]]; then
+        read -r -p '安装通道 1) main 正式版  2) multi 实验版 [默认 1]: ' selection || return 1
+        case $selection in 1|'') selection=main ;; 2) selection=multi ;; *) return 2 ;; esac
+    fi
+    run_installer "$selection"
+}
+
+switch_channel() {
+    local target=${1:-} now
+    now=$(channel "$(current_version)")
+    if [[ $# == 0 ]]; then
+        read -r -p "当前通道 $now，切换到 1) main 正式版  2) multi 实验版 [回车取消]: " target || return 1
+        case $target in 1) target=main ;; 2) target=multi ;; '') return 0 ;; *) return 2 ;; esac
+    fi
+    [[ $target == main || $target == multi ]] || { echo '用法 xrayq switch main|multi' >&2; return 2; }
+    if [[ $target == "$now" ]]; then echo "已在 $now 通道"; return 0; fi
+    if [[ $# == 0 ]]; then
+        confirm "切换到 $target 会重启正在运行的服务，main 不启用额外域名，继续吗？" n || return 0
+    fi
+    run_installer "$target"
 }
 
 update() {
+    local now new track label=最新正式版
+    now=$(current_version)
+    track=$(channel "$now")
     if [[ $# == 0 ]]; then
-        local now new
-        now=$(current_version) new=$(latest_version)
-        result_line 36 "当前版本：${now:-未知}，最新正式版：${new:-暂时查不到}"
+        if [[ $track == multi ]]; then label='最新 Multi-SNI 版'; fi
+        new=$(latest_version "$track") || { echo '通道查询失败，未更新' >&2; return 1; }
+        result_line 36 "当前版本：${now:-未知}，$label：${new:-暂时查不到}"
         if [[ -n $new && $now == "$new" ]]; then
             confirm "已经是最新版。重新安装会重启正在运行的服务，继续吗？" "n" || return 0
         else
-            confirm "更新到 ${new:-最新正式版} 会重启正在运行的服务，继续吗？" "n" || return 0
+            confirm "更新到 ${new:-$label} 会重启正在运行的服务，继续吗？" "n" || return 0
         fi
     fi
     run_installer "${2:-latest}"
@@ -287,6 +344,7 @@ show_status() {
     local now
     now=$(current_version)
     if [[ -n $now ]]; then echo -e "当前版本: ${green}${now}${plain}"; fi
+    if [[ -n $now ]]; then echo "更新通道: $(channel "$now")"; fi
     check_status
     case $? in
         0)
@@ -315,9 +373,12 @@ show_enable_status() {
 show_XrayQ_version() {
     echo -n "XrayQ 版本："
     /usr/local/XrayQ/xrayq version
-    local new
-    new=$(latest_version)
-    result_line 36 "最新正式版：${new:-暂时查不到}"
+    local new track label=最新正式版
+    track=$(channel "$(current_version)")
+    echo "更新通道: $track"
+    if [[ $track == multi ]]; then label='最新 Multi-SNI 版'; fi
+    new=$(latest_version "$track")
+    result_line 36 "$label：${new:-暂时查不到}"
     echo ""
 }
 
@@ -1076,7 +1137,8 @@ show_usage() {
     echo "xrayq enable       - 设置 XrayQ 开机自启"
     echo "xrayq disable      - 取消 XrayQ 开机自启"
     echo "xrayq log          - 查看 XrayQ 日志"
-    echo "xrayq update       - 更新到最新正式版"
+    echo "xrayq update       - 更新当前通道"
+    echo "xrayq switch main|multi - 切换正式版或 Multi-SNI 实验版"
     echo "xrayq update_shell - 更新管理脚本"
     echo "xrayq install      - 安装 XrayQ"
     echo "xrayq uninstall    - 卸载 XrayQ"
@@ -1125,11 +1187,12 @@ run_menu_action() {
  ${green}23.${plain} 检查未来 14 天内到期的证书 (check certs)
  ${green}24.${plain} 安装指定版本 (update vX.Y.Z)
  ${green}25.${plain} 查看命令行帮助
+ ${green}26.${plain} 切换版本通道 (main / multi)
  ${green} q.${plain} 退出
  "
  #后续更新可加入上方字符串中
     show_status
-    echo && read -r -p "请输入选择 [0-25/q]: " num || { menu_again=0; return 0; }
+    echo && read -r -p "请输入选择 [0-26/q]: " num || { menu_again=0; return 0; }
 
     case "${num}" in
         0) config
@@ -1179,13 +1242,14 @@ run_menu_action() {
         24) check_install || return 1
             read -r -p '版本号 (vX.Y.Z，回车取消): ' tag || return 1
             [[ -n $tag ]] || return 0
-            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { result_line 31 '版本号格式错误' >&2; return 2; }
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-multi\.[0-9]+)?$ ]] || { result_line 31 '版本号格式错误' >&2; return 2; }
             confirm "安装 $tag 将重启正在运行的服务，继续吗？" n && update 0 "$tag" ;;
         25) show_usage ;;
+        26) check_install && switch_channel ;;
         q|Q) menu_again=0; return 0 ;;
         13) update_shell
         ;;
-        *) echo -e "${red}请输入有效选项 [0-25/q]${plain}"
+        *) echo -e "${red}请输入有效选项 [0-26/q]${plain}"
         ;;
     esac
 }
@@ -1205,6 +1269,8 @@ show_menu() {
 
 if [[ $# -gt 0 ]]; then
     case $1 in
+        "resolve_multi") latest_multi "${2:-}" ;;
+        "switch") [[ $# == 2 ]] && check_install 0 && switch_channel "$2" ;;
         "wait_ready") wait_ready ;;
         "check") shift; check_config "$@"
         ;;
