@@ -1,0 +1,12 @@
+{
+  "tag": "WARP_out",
+  "protocol": "socks",
+  "settings": {
+    "servers": [
+      {
+        "address": "127.0.0.1",
+        "port": 40000
+      }
+    ]
+  }
+}

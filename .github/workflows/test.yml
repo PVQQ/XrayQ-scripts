@@ -1,0 +1,45 @@
+name: Linux installer tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check shell syntax and offline maintenance
+        run: |
+          for f in *.sh tests/*.sh; do bash -n "$f"; done
+          bash tests/maintenance.sh
+          bash tests/install.sh
+          bash tests/migrate.sh
+      - name: Exercise config changes with a real user timer
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo systemctl start "user@$(id -u).service"
+          bash tests/geo-systemd.sh
+      - name: Exercise installs and recovery with the latest stable release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          dir=$(mktemp -d)
+          name=XrayQ-linux-64.zip
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY_OWNER/XrayQ/releases/latest/download"
+          for asset in "$name" "$name.sha256"; do
+            curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 --retry 3 "$url/$asset" -o "$dir/$asset"
+          done
+          read -r hash file < "$dir/$name.sha256"
+          [[ $hash =~ ^[[:xdigit:]]{64}$ && $file == "$name" ]]
+          (cd "$dir" && printf '%s  %s\n' "$hash" "$name" | sha256sum -c -)
+          bash tests/install.sh "$dir"
+          IMPORT_FIXTURE=1 bash tests/install.sh "$dir"
+          bash tests/pilot.sh "$dir/$name"
+          sudo RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash tests/migrate-systemd.sh "$dir/$name"

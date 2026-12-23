@@ -1,0 +1,11 @@
+services: 
+  xrayq: 
+    image: "${XRAYQ_IMAGE:-ghcr.io/pvqq/xrayq:latest}"
+    volumes:
+      - ./config:/etc/XrayQ/ # 在宿主机编辑 config/config.yml
+      - xrayq-state:/var/lib/xrayq # 重建容器时保留离线授权和待报流量
+    restart: always
+    network_mode: host
+
+volumes:
+  xrayq-state:

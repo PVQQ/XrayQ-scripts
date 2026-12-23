@@ -1,0 +1,55 @@
+name: Publish installation files
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft release tag, for example v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the target release before uploading
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --json isDraft,targetCommitish |
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha'
+      - name: Test and package the installer
+        run: |
+          set -euo pipefail
+          for f in *.sh tests/*.sh; do bash -n "$f"; done
+          bash tests/maintenance.sh
+          bash tests/install.sh
+          bash tests/migrate.sh
+          mkdir build
+          cp install.sh install-pilot.sh xrayq.service xrayq.sh docker-compose.yml build/
+          git archive --format=tar.gz --prefix=XrayQ-scripts/ -o build/XrayQ-scripts.tar.gz HEAD
+          cd build
+          sha256sum install.sh install-pilot.sh xrayq.service xrayq.sh docker-compose.yml XrayQ-scripts.tar.gz > SHA256SUMS
+      - name: Publish checked files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd build && sha256sum -c SHA256SUMS)
+          gh release view "$TAG" --json isDraft,targetCommitish |
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha'
+          gh release upload "$TAG" build/*
+          gh release edit "$TAG" --draft=false --latest
